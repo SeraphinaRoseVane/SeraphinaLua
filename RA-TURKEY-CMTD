@@ -35,7 +35,7 @@ local function getGuiParent()
 end
 local GUIPARENT = getGuiParent()
 
-local RA1_REJOIN_URL = "RAW-GITHUB-LINK"
+local RA1_REJOIN_URL = "https://raw.githubusercontent.com/SeraphinaRoseVane/SeraphinaLua/refs/heads/main/RA-TURKEY-CMTD"
 local RA1_FILENAME   = "1RA.lua"
 
 -- ============================================================
