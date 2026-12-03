@@ -1,0 +1,1899 @@
+-- ============================================================
+-- Turkey Map, TV SPIDER, GREEN LASER, REPAIR DRONE, SCIENCE FARM, PUMPKIN FARM
+-- ============================================================
+
+if _G.RA1_MacroActive and not _G.RA1_MacroDead then return end
+_G.RA1_MacroActive = true
+_G.RA1_MacroDead = false
+
+local Players             = game:GetService("Players")
+local ReplicatedStorage   = game:GetService("ReplicatedStorage")
+local UserInputService    = game:GetService("UserInputService")
+local CoreGui             = game:GetService("CoreGui")
+local Workspace           = game:GetService("Workspace")
+local TweenService        = game:GetService("TweenService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+local RunService          = game:GetService("RunService")
+
+local player = Players.LocalPlayer
+local camera = Workspace.CurrentCamera
+
+-- Miles Morales / Picture Theme
+local THEME = {
+    accent   = Color3.fromRGB(255, 20, 60), -- Miles Red
+    bgDark   = Color3.fromRGB(10, 10, 10),  -- Suit Black
+    white    = Color3.fromRGB(255, 255, 255),
+    offGrey  = Color3.fromRGB(60, 60, 60),
+}
+
+local function getGuiParent()
+    local ok = pcall(function()
+        local t = Instance.new("ScreenGui"); t.Parent = CoreGui; t:Destroy()
+    end)
+    if ok then return CoreGui end
+    return player:WaitForChild("PlayerGui")
+end
+local GUIPARENT = getGuiParent()
+
+local RA1_REJOIN_URL = "RAW-GITHUB-LINK"
+local RA1_FILENAME   = "1RA.lua"
+
+-- ============================================================
+-- STANDALONE STATUS OVERLAY (Always works, never stops)
+-- ============================================================
+local overlayGui = Instance.new("ScreenGui")
+overlayGui.Name = "RA1_LiveStatus"
+overlayGui.IgnoreGuiInset = true
+overlayGui.ResetOnSpawn = false
+overlayGui.DisplayOrder = 999
+overlayGui.Parent = GUIPARENT
+
+local function createStatusLabel(name, order)
+    local frame = Instance.new("Frame")
+    frame.Name = name
+    frame.Size = UDim2.new(0, 180, 0, 26)
+    frame.Position = UDim2.new(1, -190, 0, 10 + (order * 30))
+    frame.BackgroundTransparency = 1
+    frame.BorderSizePixel = 0
+    frame.Active = false
+    frame.Parent = overlayGui
+
+    local label = Instance.new("TextLabel")
+    label.Name = "ValueLabel"
+    label.Size = UDim2.new(1, 0, 1, 0)
+    label.BackgroundTransparency = 1
+    label.Text = "—"
+    label.TextColor3 = THEME.accent -- Red text
+    label.TextStrokeTransparency = 0.5
+    label.TextStrokeColor3 = THEME.bgDark
+    label.TextScaled = false
+    label.TextSize = 14
+    label.Font = Enum.Font.Code
+    label.TextXAlignment = Enum.TextXAlignment.Right
+    label.Parent = frame
+    return frame, label
+end
+
+-- Kept exact names as requested
+local mouseFrame, mouseLabel = createStatusLabel("MousePosUI", 0)
+local viewportFrame, viewportLabel = createStatusLabel("ViewportUI", 1)
+local avatarFrame, avatarLabel = createStatusLabel("AvatarPosUI", 2)
+local cameraFrame, cameraLabel = createStatusLabel("CameraUI", 3)
+
+RunService.RenderStepped:Connect(function()
+    -- Mouse
+    local mousePos = UserInputService:GetMouseLocation()
+    mouseLabel.Text = string.format("Mouse: %d, %d", mousePos.X, mousePos.Y)
+    
+    -- Viewport
+    local cam = Workspace.CurrentCamera
+    if cam then
+        local vp = cam.ViewportSize
+        if vp.X > 1 and vp.Y > 1 then
+            viewportLabel.Text = string.format("Viewport: %d x %d", vp.X, vp.Y)
+        end
+    end
+    
+    -- Avatar & Camera
+    local char = player.Character
+    if char then
+        local root = char:FindFirstChild("HumanoidRootPart")
+        if root then
+            local pos = root.Position
+            avatarLabel.Text = string.format("Avatar: (%.0f, %.0f, %.0f)", pos.X, pos.Y, pos.Z)
+            
+            if cam then
+                local distance = (cam.CFrame.Position - pos).Magnitude
+                cameraLabel.Text = string.format("Camera: %.1f", distance)
+            end
+        end
+    end
+end)
+-- ============================================================
+
+local function getQueueOnTeleport()
+    if type(queue_on_teleport) == "function" then return queue_on_teleport end
+    if type(queueonteleport)   == "function" then return queueonteleport end
+    local env = (type(getgenv) == "function" and getgenv()) or _G
+    if env then
+        if type(env.queue_on_teleport) == "function" then return env.queue_on_teleport end
+        if type(env.queueonteleport)   == "function" then return env.queueonteleport end
+    end
+    if type(syn)    == "table" and type(syn.queue_on_teleport)    == "function" then return syn.queue_on_teleport end
+    if type(fluxus) == "table" and type(fluxus.queue_on_teleport) == "function" then return fluxus.queue_on_teleport end
+    if type(krnl)   == "table" and type(krnl.queue_on_teleport)   == "function" then return krnl.queue_on_teleport end
+    return nil
+end
+
+local function queueAutoRejoin()
+    local q = getQueueOnTeleport()
+    if not q then return false end
+    if RA1_REJOIN_URL ~= "" then
+        local loader = string.format([[
+            local url = %q
+            local ok, src = pcall(function() return game:HttpGet(url, true) end)
+            if ok and src then loadstring(src)() end
+        ]], RA1_REJOIN_URL)
+        pcall(q, loader)
+    end
+end
+
+local STOP_WAVE         = 46 -- Stops skipping at 46
+local SKIP_COOLDOWN     = 0.5
+local POLL_INTERVAL     = 0.1
+local DISCOVER_COOLDOWN = 2
+
+local RA1AutoSkipEnabled = true
+local currentWave     = 0
+local reachedEnd      = false
+local lastSkipTime    = 0
+local skipRemote      = nil
+local waveSource      = nil
+local lastDiscover    = 0
+
+local function findSkipRemote()
+    for _, obj in ipairs(ReplicatedStorage:GetDescendants()) do
+        if obj:IsA("RemoteEvent") and obj.Name:lower():find("skip", 1, true) then return obj end
+    end
+    return nil
+end
+
+local function discoverWaveSource()
+    for _, obj in ipairs(ReplicatedStorage:GetDescendants()) do
+        if (obj:IsA("IntValue") or obj:IsA("NumberValue")) and obj.Name:lower():find("wave", 1, true) then
+            return { kind = "value", obj = obj }
+        end
+    end
+    for _, name in ipairs({"Wave", "wave", "CurrentWave", "currentWave", "Current_Wave", "WaveNumber"}) do
+        local v = Workspace:GetAttribute(name)
+        if type(v) == "number" then return { kind = "attribute", name = name } end
+    end
+    local pg = player:FindFirstChild("PlayerGui")
+    if pg then
+        for _, obj in ipairs(pg:GetDescendants()) do
+            if obj:IsA("TextLabel") and obj.Text and obj.Text:match("[Ww]ave%s*[:%-]?%s*%d+") then
+                return { kind = "label", obj = obj }
+            end
+        end
+    end
+    return nil
+end
+
+local function readWave()
+    if not waveSource then
+        if os.clock() - lastDiscover < DISCOVER_COOLDOWN then return nil end
+        lastDiscover = os.clock()
+        waveSource = discoverWaveSource()
+        if not waveSource then return nil end
+    end
+    if waveSource.kind == "value" then
+        if not waveSource.obj or not waveSource.obj.Parent then waveSource = nil; return nil end
+        return math.floor(waveSource.obj.Value)
+    elseif waveSource.kind == "attribute" then
+        local v = Workspace:GetAttribute(waveSource.name)
+        if type(v) ~= "number" then waveSource = nil; return nil end
+        return math.floor(v)
+    elseif waveSource.kind == "label" then
+        if not waveSource.obj or not waveSource.obj.Parent then waveSource = nil; return nil end
+        local n = waveSource.obj.Text:match("[Ww]ave%s*[:%-]?%s*(%d+)")
+        return n and tonumber(n) or nil
+    end
+end
+
+local function fireSkip()
+    if not skipRemote or not skipRemote.Parent then skipRemote = findSkipRemote() end
+    if not skipRemote then return end
+    pcall(function() skipRemote:FireServer() end)
+end
+
+task.spawn(function()
+    while true do
+        task.wait(POLL_INTERVAL)
+        if _G.RA1_MacroDead then return end
+        if not skipRemote then skipRemote = findSkipRemote() end
+
+        local wave = readWave()
+        if wave and wave ~= currentWave then currentWave = wave end
+
+        if currentWave >= STOP_WAVE and not reachedEnd then
+            reachedEnd = true
+            print("[1RA] Reached wave " .. STOP_WAVE .. " — Auto skip stop.")
+        end
+
+        -- Changed to >= 2 to not skip wave 1
+        if RA1AutoSkipEnabled and not reachedEnd and skipRemote and currentWave >= 2 and currentWave < STOP_WAVE and os.clock() - lastSkipTime >= SKIP_COOLDOWN then
+            fireSkip()
+            lastSkipTime = os.clock()
+        end
+    end
+end)
+
+local lockConnection = nil
+local cameraLocked = false
+
+-- Variables to save original stats
+local savedWalkSpeed = 16
+local savedJumpPower = 50
+
+local function startCameraLock(targetCFrame)
+    if lockConnection then lockConnection:Disconnect(); lockConnection = nil end
+    camera.CameraType = Enum.CameraType.Scriptable
+    lockConnection = RunService.RenderStepped:Connect(function() camera.CFrame = targetCFrame end)
+end
+
+local function stopCameraLock()
+    if lockConnection then lockConnection:Disconnect(); lockConnection = nil end
+    camera.CameraType = Enum.CameraType.Custom
+    if player.Character then camera.CameraSubject = player.Character:FindFirstChild("Humanoid") end
+    cameraLocked = false
+end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "1RA_UI"
+gui.ResetOnSpawn = false
+gui.Parent = GUIPARENT
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.new(0, 260, 0, 195)
+frame.Position = UDim2.new(0, 10, 1, -205)
+frame.BackgroundColor3 = THEME.bgDark
+frame.BorderSizePixel = 0
+frame.Active = true
+frame.Parent = gui
+
+local dragging
+local dragInput
+local dragStart
+local startPos
+
+local function update(input)
+    local delta = input.Position - dragStart
+    frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+end
+
+frame.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = true
+        dragStart = input.Position
+        startPos = frame.Position
+        
+        input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then
+                dragging = false
+            end
+        end)
+    end
+end)
+
+frame.InputChanged:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+        dragInput = input
+    end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+    if input == dragInput and dragging then
+        update(input)
+    end
+end)
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, 0, 0, 28)
+title.BackgroundTransparency = 1
+title.Text = "1RA"
+title.TextColor3 = THEME.accent
+title.TextStrokeTransparency = 1
+title.Font = Enum.Font.GothamBold
+title.TextSize = 16
+title.Parent = frame
+
+local function makeToggleRow(y, labelText, defaultOn, callback)
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, -16, 0, 26)
+    row.Position = UDim2.new(0, 8, 0, y)
+    row.BackgroundTransparency = 1
+    row.Parent = frame
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, -70, 1, 0)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = labelText
+    lbl.TextColor3 = THEME.white
+    lbl.TextStrokeTransparency = 1
+    lbl.Font = Enum.Font.Gotham
+    lbl.TextSize = 12
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Parent = row
+
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(0, 54, 0, 20)
+    btn.Position = UDim2.new(1, -54, 0.5, -10)
+    btn.BackgroundColor3 = defaultOn and THEME.accent or THEME.offGrey
+    btn.Text = ""
+    btn.BorderSizePixel = 0
+    btn.Parent = row
+
+    local on = defaultOn
+    btn.MouseButton1Click:Connect(function()
+        if _G.RA1_MacroDead then return end
+        on = not on
+        btn.BackgroundColor3 = on and THEME.accent or THEME.offGrey
+        callback(on)
+    end)
+end
+
+makeToggleRow(34, "Auto Skip", true, function(on) RA1AutoSkipEnabled = on end)
+
+local startBtn = Instance.new("TextButton")
+startBtn.Size = UDim2.new(1, -16, 0, 34)
+startBtn.Position = UDim2.new(0, 8, 0, 104)
+startBtn.BackgroundColor3 = THEME.accent
+startBtn.Text = "Start in 5s"
+startBtn.TextColor3 = THEME.white
+startBtn.TextStrokeTransparency = 1
+startBtn.Font = Enum.Font.GothamBold
+startBtn.TextSize = 14
+startBtn.BorderSizePixel = 0
+startBtn.AutoButtonColor = false
+startBtn.Active = false
+startBtn.Parent = frame
+
+local unlockBtn = Instance.new("TextButton")
+unlockBtn.Size = UDim2.new(1, -16, 0, 34)
+unlockBtn.Position = UDim2.new(0, 8, 0, 148)
+unlockBtn.BackgroundColor3 = THEME.accent
+unlockBtn.Text = "Stop"
+unlockBtn.TextColor3 = THEME.white
+unlockBtn.TextStrokeTransparency = 1
+unlockBtn.Font = Enum.Font.GothamBold
+unlockBtn.TextSize = 14
+unlockBtn.BorderSizePixel = 0
+unlockBtn.Parent = frame
+
+-- INPUT LOG GOES HERE
+local INPUT_LOG = [==[
+
+Wave 50 started - 00:00.00
+M 546,330 @ 00:00.00
+M 543,330 @ 00:02.81
+M 542,330 @ 00:02.83
+M 541,330 @ 00:02.84
+M 540,330 @ 00:02.86
+M 539,330 @ 00:02.88
+M 537,330 @ 00:02.89
+M 534,330 @ 00:02.91
+M 533,330 @ 00:02.93
+M 530,330 @ 00:02.94
+M 530,331 @ 00:02.99
+M 528,331 @ 00:03.01
+M 527,331 @ 00:03.03
+M 524,331 @ 00:03.04
+M 523,331 @ 00:03.06
+M 522,331 @ 00:03.08
+M 520,332 @ 00:03.18
+M 518,332 @ 00:03.19
+M 517,330 @ 00:03.21
+M 516,329 @ 00:03.23
+M 515,327 @ 00:03.25
+M 514,325 @ 00:03.26
+M 513,322 @ 00:03.28
+M 512,321 @ 00:03.29
+M 512,318 @ 00:03.31
+M 510,315 @ 00:03.33
+M 509,313 @ 00:03.34
+M 508,311 @ 00:03.36
+M 506,308 @ 00:03.38
+M 504,305 @ 00:03.39
+M 502,303 @ 00:03.41
+M 500,301 @ 00:03.43
+M 499,299 @ 00:03.44
+M 498,298 @ 00:03.46
+M 496,296 @ 00:03.49
+M 495,294 @ 00:03.52
+K [2] - 00:03.61
+M 493,291 @ 00:03.64
+M 491,288 @ 00:03.69
+M 489,287 @ 00:03.72
+M 489,286 @ 00:03.84
+M 489,285 @ 00:03.86
+M 487,283 @ 00:03.92
+M 486,282 @ 00:03.94
+M 485,280 @ 00:03.99
+M 484,279 @ 00:04.03
+M 484,278 @ 00:04.10
+M 483,277 @ 00:04.40
+M 483,276 @ 00:05.14
+M 485,276 @ 00:05.21
+M 486,276 @ 00:05.65
+M 485,276 @ 00:05.91
+M 484,276 @ 00:05.93
+M 483,275 @ 00:06.21
+M 482,275 @ 00:06.74
+M 482,276 @ 00:07.04
+M 482,277 @ 00:07.16
+M 483,278 @ 00:07.19
+M 484,279 @ 00:07.27
+M 486,280 @ 00:07.61
+M 487,280 @ 00:07.69
+M 488,280 @ 00:07.72
+M 489,280 @ 00:07.74
+M 490,280 @ 00:07.76
+K [R] - 00:09.73
+K [R] - 00:09.98
+C 490,222 - 00:10.71
+M 492,280 @ 00:11.34
+K [E] - 00:20.84
+K [E] - 00:22.29
+K [E] - 00:23.92
+K [E] - 00:26.78
+K [E] - 00:29.01
+K [E] - 00:30.83
+K [E] - 00:32.81
+K [E] - 00:34.46
+K [E] - 00:36.07
+K [E] - 00:37.84
+K [E] - 00:40.19
+K [E] - 00:42.04
+K [E] - 00:43.97
+K [E] - 00:45.54
+K [E] - 00:47.52
+K [E] - 00:49.14
+K [E] - 00:51.17
+K [E] - 00:52.86
+K [E] - 00:54.69
+K [E] - 00:56.71
+K [E] - 00:58.71
+K [E] - 01:00.54
+K [E] - 01:02.54
+K [E] - 01:04.40
+K [E] - 01:06.56
+K [E] - 01:08.26
+K [E] - 01:10.12
+K [E] - 01:12.16
+K [E] - 01:14.29
+K [E] - 01:16.39
+K [E] - 01:18.64
+K [E] - 01:20.82
+K [E] - 01:22.84
+K [E] - 01:25.35
+K [E] - 01:27.59
+K [E] - 01:30.04
+K [E] - 01:32.57
+K [E] - 01:34.55
+K [E] - 01:36.50
+M 494,282 @ 01:37.53
+M 499,286 @ 01:37.54
+M 503,290 @ 01:37.56
+M 504,290 @ 01:37.57
+M 513,296 @ 01:37.59
+M 524,303 @ 01:37.61
+M 533,309 @ 01:37.62
+M 541,312 @ 01:37.64
+M 545,313 @ 01:37.66
+M 548,314 @ 01:37.68
+M 550,314 @ 01:37.69
+M 551,314 @ 01:37.71
+M 564,318 @ 01:37.73
+M 570,321 @ 01:37.74
+M 586,326 @ 01:37.76
+M 594,327 @ 01:37.78
+M 603,331 @ 01:37.79
+M 609,332 @ 01:37.81
+M 612,332 @ 01:37.82
+M 616,332 @ 01:37.84
+M 617,332 @ 01:37.86
+M 618,332 @ 01:37.88
+M 622,332 @ 01:37.90
+M 628,332 @ 01:37.91
+M 640,334 @ 01:37.93
+M 655,334 @ 01:37.95
+M 663,335 @ 01:37.96
+M 693,338 @ 01:37.98
+M 709,341 @ 01:37.99
+M 724,342 @ 01:38.01
+M 727,342 @ 01:38.02
+M 729,342 @ 01:38.04
+M 731,342 @ 01:38.21
+M 738,342 @ 01:38.23
+M 745,342 @ 01:38.24
+M 750,342 @ 01:38.26
+M 751,342 @ 01:38.28
+M 753,342 @ 01:38.29
+M 754,342 @ 01:38.31
+M 755,342 @ 01:38.36
+M 755,341 @ 01:38.38
+M 757,339 @ 01:38.39
+M 759,337 @ 01:38.41
+M 762,334 @ 01:38.43
+M 764,333 @ 01:38.45
+M 767,331 @ 01:38.46
+M 768,330 @ 01:38.48
+M 771,328 @ 01:38.49
+M 777,326 @ 01:38.51
+M 780,325 @ 01:38.53
+M 782,325 @ 01:38.54
+M 783,325 @ 01:38.63
+M 785,324 @ 01:38.64
+M 789,322 @ 01:38.66
+M 791,321 @ 01:38.68
+M 794,321 @ 01:38.70
+M 794,320 @ 01:39.23
+M 793,320 @ 01:39.39
+K [4] - 01:39.47
+M 792,320 @ 01:39.52
+M 791,321 @ 01:39.56
+M 791,322 @ 01:39.86
+M 789,323 @ 01:39.89
+M 789,324 @ 01:39.99
+K [4] - 01:40.77
+M 787,325 @ 01:41.98
+M 786,326 @ 01:42.12
+M 785,327 @ 01:42.17
+M 784,328 @ 01:42.29
+M 783,328 @ 01:42.32
+M 783,329 @ 01:42.39
+C 783,271 - 01:42.77
+K [E] - 01:43.83
+K [E] - 01:45.44
+K [E] - 01:46.92
+K [E] - 01:48.51
+K [E] - 01:50.17
+K [E] - 01:51.75
+K [E] - 01:53.30
+K [4] - 01:54.52
+M 782,329 @ 01:54.69
+M 780,330 @ 01:54.75
+M 778,332 @ 01:54.81
+M 777,332 @ 01:54.82
+M 777,333 @ 01:54.86
+M 776,334 @ 01:54.89
+M 774,335 @ 01:54.92
+M 773,336 @ 01:54.99
+M 773,337 @ 01:55.04
+M 772,338 @ 01:55.07
+M 772,339 @ 01:55.11
+M 770,340 @ 01:55.12
+M 770,341 @ 01:55.16
+M 769,342 @ 01:55.26
+M 769,345 @ 01:55.37
+M 767,346 @ 01:55.64
+M 767,348 @ 01:55.73
+M 766,348 @ 01:55.81
+M 766,349 @ 01:55.83
+C 766,291 - 01:56.11
+K [E] - 01:57.56
+K [E] - 01:59.72
+K [E] - 02:02.02
+K [E] - 02:03.92
+K [E] - 02:05.82
+K [E] - 02:07.64
+K [E] - 02:09.31
+M 765,350 @ 02:09.49
+K [4] - 02:10.19
+M 765,351 @ 02:10.20
+M 765,353 @ 02:10.23
+M 764,353 @ 02:10.24
+M 763,354 @ 02:10.26
+M 762,355 @ 02:10.31
+M 762,356 @ 02:10.32
+M 761,357 @ 02:10.34
+M 757,361 @ 02:10.37
+M 757,362 @ 02:10.39
+M 756,363 @ 02:10.44
+M 756,364 @ 02:10.47
+M 755,365 @ 02:10.49
+M 754,365 @ 02:10.52
+M 753,367 @ 02:10.54
+M 750,370 @ 02:10.56
+M 749,371 @ 02:10.57
+M 748,372 @ 02:10.59
+M 746,374 @ 02:10.62
+M 745,376 @ 02:10.64
+M 744,377 @ 02:10.66
+M 744,378 @ 02:10.72
+M 744,383 @ 02:10.74
+M 744,386 @ 02:10.76
+M 744,390 @ 02:10.79
+M 745,395 @ 02:10.81
+M 746,397 @ 02:10.82
+M 746,400 @ 02:10.84
+M 748,404 @ 02:10.86
+M 750,410 @ 02:10.87
+M 750,411 @ 02:10.89
+M 754,417 @ 02:10.91
+M 757,421 @ 02:10.92
+M 759,425 @ 02:10.94
+M 761,426 @ 02:10.96
+M 762,429 @ 02:10.97
+M 763,430 @ 02:10.99
+M 764,431 @ 02:11.01
+M 765,431 @ 02:11.02
+M 769,431 @ 02:11.04
+M 771,431 @ 02:11.06
+M 774,431 @ 02:11.07
+M 779,431 @ 02:11.09
+M 790,432 @ 02:11.11
+M 794,432 @ 02:11.12
+M 803,432 @ 02:11.14
+M 807,432 @ 02:11.16
+M 813,432 @ 02:11.17
+M 816,430 @ 02:11.19
+M 823,427 @ 02:11.21
+M 826,427 @ 02:11.22
+M 833,425 @ 02:11.24
+M 836,424 @ 02:11.26
+M 838,423 @ 02:11.27
+M 841,422 @ 02:11.29
+M 843,421 @ 02:11.31
+M 845,421 @ 02:11.32
+M 846,421 @ 02:11.34
+M 848,421 @ 02:11.36
+M 850,421 @ 02:11.38
+M 855,420 @ 02:11.41
+M 859,419 @ 02:11.43
+M 867,416 @ 02:11.46
+M 870,413 @ 02:11.48
+M 871,412 @ 02:11.51
+M 873,412 @ 02:11.53
+M 874,411 @ 02:11.55
+M 878,409 @ 02:11.57
+M 881,407 @ 02:11.59
+M 882,407 @ 02:11.67
+M 883,405 @ 02:11.69
+M 883,404 @ 02:11.71
+M 884,403 @ 02:11.74
+M 884,401 @ 02:11.77
+M 884,399 @ 02:11.79
+M 884,398 @ 02:11.91
+M 884,397 @ 02:11.99
+M 884,396 @ 02:12.37
+C 884,338 - 02:12.55
+M 884,395 @ 02:12.73
+K [E] - 02:13.60
+K [E] - 02:14.96
+K [E] - 02:16.54
+K [E] - 02:18.32
+K [E] - 02:19.95
+K [E] - 02:21.35
+M 883,395 @ 02:22.51
+M 881,395 @ 02:22.56
+M 880,398 @ 02:22.69
+M 880,399 @ 02:22.74
+M 880,401 @ 02:22.76
+M 880,402 @ 02:22.82
+M 879,404 @ 02:22.84
+M 878,405 @ 02:22.87
+M 878,407 @ 02:22.91
+M 876,413 @ 02:22.94
+M 873,418 @ 02:22.96
+M 872,420 @ 02:22.97
+M 870,425 @ 02:23.01
+M 869,426 @ 02:23.06
+K [4] - 02:23.07
+M 868,429 @ 02:23.09
+M 866,433 @ 02:23.10
+M 865,435 @ 02:23.13
+M 863,436 @ 02:23.14
+M 862,439 @ 02:23.16
+M 861,441 @ 02:23.17
+M 860,442 @ 02:23.19
+M 859,446 @ 02:23.23
+M 855,450 @ 02:23.26
+M 855,452 @ 02:23.27
+M 852,454 @ 02:23.29
+M 849,459 @ 02:23.32
+M 847,462 @ 02:23.34
+M 846,464 @ 02:23.36
+M 844,465 @ 02:23.37
+M 844,467 @ 02:23.39
+M 842,472 @ 02:23.41
+M 839,476 @ 02:23.43
+M 835,481 @ 02:23.44
+M 833,485 @ 02:23.47
+M 832,487 @ 02:23.49
+M 832,488 @ 02:23.51
+M 830,492 @ 02:23.52
+M 830,493 @ 02:23.54
+M 829,495 @ 02:23.56
+M 828,496 @ 02:23.57
+M 827,498 @ 02:23.59
+M 827,500 @ 02:23.61
+M 826,505 @ 02:23.62
+M 823,509 @ 02:23.64
+M 821,514 @ 02:23.66
+M 815,523 @ 02:23.67
+M 814,526 @ 02:23.69
+M 811,529 @ 02:23.71
+M 810,531 @ 02:23.72
+M 810,532 @ 02:23.74
+M 809,534 @ 02:23.76
+M 807,536 @ 02:23.79
+M 807,537 @ 02:23.81
+M 806,539 @ 02:23.84
+M 806,540 @ 02:23.88
+M 806,541 @ 02:23.89
+M 805,544 @ 02:23.91
+M 805,545 @ 02:23.94
+M 805,546 @ 02:23.96
+M 805,547 @ 02:23.97
+M 805,548 @ 02:24.02
+M 805,550 @ 02:24.09
+M 805,551 @ 02:24.11
+M 805,553 @ 02:24.14
+M 805,556 @ 02:24.16
+M 806,557 @ 02:24.27
+M 808,557 @ 02:24.31
+M 809,557 @ 02:24.34
+M 810,558 @ 02:24.39
+M 812,559 @ 02:24.41
+M 814,559 @ 02:24.44
+M 816,559 @ 02:24.54
+M 817,559 @ 02:24.65
+M 819,559 @ 02:24.91
+C 819,501 - 02:25.25
+K [E] - 02:26.07
+K [E] - 02:27.54
+K [E] - 02:29.12
+K [E] - 02:30.47
+K [E] - 02:32.14
+M 819,557 @ 02:32.86
+M 819,556 @ 02:32.87
+M 819,553 @ 02:32.89
+M 819,548 @ 02:32.91
+M 819,543 @ 02:32.92
+M 819,535 @ 02:32.94
+M 819,525 @ 02:32.96
+M 819,519 @ 02:32.98
+M 819,512 @ 02:32.99
+M 819,505 @ 02:33.01
+M 819,499 @ 02:33.02
+M 819,483 @ 02:33.04
+M 819,475 @ 02:33.06
+M 819,469 @ 02:33.07
+M 819,463 @ 02:33.09
+M 819,454 @ 02:33.11
+M 813,411 @ 02:33.12
+M 812,391 @ 02:33.14
+M 809,377 @ 02:33.16
+M 808,364 @ 02:33.17
+M 805,354 @ 02:33.19
+M 805,344 @ 02:33.21
+M 804,334 @ 02:33.22
+M 804,327 @ 02:33.24
+M 804,321 @ 02:33.26
+M 804,317 @ 02:33.27
+M 804,313 @ 02:33.29
+M 804,307 @ 02:33.31
+M 801,297 @ 02:33.32
+M 800,287 @ 02:33.34
+M 799,284 @ 02:33.36
+M 796,277 @ 02:33.37
+M 795,273 @ 02:33.39
+M 793,269 @ 02:33.41
+M 792,265 @ 02:33.43
+M 792,263 @ 02:33.44
+M 791,257 @ 02:33.46
+M 789,251 @ 02:33.47
+M 789,249 @ 02:33.49
+M 789,245 @ 02:33.51
+M 788,243 @ 02:33.52
+M 787,241 @ 02:33.54
+M 786,238 @ 02:33.55
+M 785,233 @ 02:33.58
+M 785,228 @ 02:33.59
+M 785,225 @ 02:33.61
+M 785,222 @ 02:33.62
+M 785,218 @ 02:33.64
+M 785,216 @ 02:33.66
+M 785,213 @ 02:33.67
+M 785,208 @ 02:33.69
+M 785,206 @ 02:33.70
+M 785,202 @ 02:33.72
+M 785,199 @ 02:33.74
+M 785,195 @ 02:33.76
+M 785,192 @ 02:33.77
+M 785,189 @ 02:33.79
+M 785,188 @ 02:33.81
+M 785,187 @ 02:33.82
+M 785,186 @ 02:33.86
+M 785,184 @ 02:33.87
+M 785,183 @ 02:33.89
+M 785,181 @ 02:33.92
+M 785,180 @ 02:33.95
+M 785,179 @ 02:33.99
+K [4] - 02:34.01
+M 784,177 @ 02:34.02
+M 783,175 @ 02:34.06
+M 782,174 @ 02:34.07
+M 782,173 @ 02:34.09
+M 781,171 @ 02:34.11
+M 781,170 @ 02:34.12
+M 780,167 @ 02:34.14
+M 779,164 @ 02:34.17
+M 779,163 @ 02:34.19
+M 779,162 @ 02:34.21
+M 778,160 @ 02:34.22
+M 778,159 @ 02:34.24
+M 778,158 @ 02:34.26
+M 778,156 @ 02:34.28
+M 778,155 @ 02:34.31
+M 778,154 @ 02:34.32
+M 778,153 @ 02:34.34
+M 778,152 @ 02:34.37
+M 778,149 @ 02:34.39
+M 778,147 @ 02:34.41
+M 777,146 @ 02:34.42
+M 777,145 @ 02:34.49
+M 777,143 @ 02:34.52
+C 777,85 - 02:34.77
+K [E] - 02:35.79
+M 776,142 @ 02:37.31
+K [E] - 02:37.35
+K [E] - 02:38.90
+K [E] - 02:40.74
+M 775,143 @ 02:42.24
+M 774,144 @ 02:42.26
+M 773,145 @ 02:42.35
+M 772,146 @ 02:42.42
+M 772,147 @ 02:42.44
+M 770,149 @ 02:42.49
+M 769,149 @ 02:42.52
+M 769,150 @ 02:42.54
+M 767,151 @ 02:42.55
+M 765,153 @ 02:42.57
+M 764,154 @ 02:42.59
+M 763,155 @ 02:42.61
+M 762,156 @ 02:42.62
+M 761,156 @ 02:42.64
+M 760,158 @ 02:42.66
+M 759,158 @ 02:42.69
+M 758,159 @ 02:42.75
+M 757,159 @ 02:42.77
+M 756,160 @ 02:42.79
+M 754,162 @ 02:42.81
+M 753,162 @ 02:42.82
+M 753,163 @ 02:42.86
+M 752,164 @ 02:42.87
+M 750,165 @ 02:42.89
+M 749,167 @ 02:42.91
+M 748,167 @ 02:42.92
+M 747,168 @ 02:42.94
+M 746,168 @ 02:43.04
+M 746,169 @ 02:43.06
+M 745,170 @ 02:43.12
+M 745,171 @ 02:43.14
+M 744,172 @ 02:43.17
+K [5] - 02:43.19
+M 743,173 @ 02:43.25
+M 741,174 @ 02:43.26
+M 741,175 @ 02:43.27
+M 740,176 @ 02:43.54
+M 739,177 @ 02:43.67
+M 739,178 @ 02:43.69
+M 739,179 @ 02:43.70
+M 739,180 @ 02:43.74
+M 738,181 @ 02:43.97
+M 738,182 @ 02:44.01
+M 738,183 @ 02:44.02
+M 738,184 @ 02:44.07
+C 738,126 - 02:44.32
+K [E] - 02:45.39
+K [E] - 02:46.54
+K [E] - 02:47.64
+K [E] - 02:48.69
+K [E] - 02:49.77
+K [E] - 02:50.94
+M 737,184 @ 02:51.90
+M 737,185 @ 02:51.92
+M 737,186 @ 02:51.94
+M 737,188 @ 02:51.96
+M 739,189 @ 02:51.97
+M 741,189 @ 02:51.99
+M 742,189 @ 02:52.02
+M 743,189 @ 02:52.04
+M 745,189 @ 02:52.06
+K [5] - 02:52.07
+M 748,189 @ 02:52.09
+M 755,192 @ 02:52.10
+M 757,192 @ 02:52.12
+M 758,192 @ 02:52.14
+M 761,192 @ 02:52.15
+M 766,192 @ 02:52.17
+M 772,193 @ 02:52.19
+M 778,195 @ 02:52.21
+M 782,195 @ 02:52.22
+M 787,195 @ 02:52.24
+M 791,196 @ 02:52.26
+M 794,196 @ 02:52.27
+M 801,196 @ 02:52.29
+M 802,196 @ 02:52.30
+M 804,196 @ 02:52.32
+M 806,196 @ 02:52.34
+M 810,196 @ 02:52.35
+M 814,195 @ 02:52.37
+M 818,195 @ 02:52.39
+M 824,195 @ 02:52.41
+M 827,194 @ 02:52.42
+M 828,194 @ 02:52.44
+M 831,194 @ 02:52.45
+M 834,193 @ 02:52.47
+M 834,192 @ 02:52.49
+M 836,192 @ 02:52.50
+M 838,190 @ 02:52.52
+M 839,190 @ 02:52.54
+M 839,189 @ 02:52.55
+M 840,189 @ 02:52.57
+M 842,188 @ 02:52.60
+M 843,187 @ 02:52.62
+M 844,186 @ 02:52.64
+M 845,184 @ 02:52.65
+M 847,182 @ 02:52.67
+M 847,181 @ 02:52.69
+M 848,179 @ 02:52.75
+M 848,178 @ 02:52.80
+M 849,176 @ 02:52.82
+M 849,174 @ 02:52.84
+M 849,173 @ 02:52.87
+M 846,170 @ 02:52.90
+M 843,168 @ 02:52.94
+M 843,167 @ 02:52.95
+M 841,166 @ 02:53.02
+C 841,108 - 02:53.19
+M 841,165 @ 02:53.42
+M 840,164 @ 02:53.69
+K [E] - 02:53.99
+K [E] - 02:55.12
+K [E] - 02:56.22
+K [E] - 02:57.24
+K [E] - 02:58.42
+K [E] - 02:59.64
+M 839,164 @ 02:59.92
+M 839,165 @ 02:59.95
+M 838,166 @ 02:59.99
+M 837,167 @ 03:00.00
+M 837,168 @ 03:00.02
+M 836,169 @ 03:00.04
+M 835,171 @ 03:00.05
+M 833,174 @ 03:00.07
+M 832,175 @ 03:00.09
+M 830,176 @ 03:00.10
+M 829,178 @ 03:00.12
+M 827,180 @ 03:00.14
+M 823,185 @ 03:00.16
+M 820,187 @ 03:00.17
+M 818,189 @ 03:00.19
+M 816,191 @ 03:00.20
+M 814,193 @ 03:00.22
+M 811,195 @ 03:00.24
+M 808,198 @ 03:00.25
+M 804,201 @ 03:00.27
+M 800,203 @ 03:00.29
+M 796,206 @ 03:00.30
+M 789,211 @ 03:00.32
+M 784,214 @ 03:00.34
+M 780,217 @ 03:00.35
+M 773,221 @ 03:00.37
+M 763,227 @ 03:00.39
+M 755,231 @ 03:00.40
+M 751,234 @ 03:00.42
+M 743,238 @ 03:00.44
+M 735,243 @ 03:00.46
+M 727,247 @ 03:00.47
+M 718,252 @ 03:00.49
+M 711,256 @ 03:00.50
+M 704,260 @ 03:00.52
+M 700,263 @ 03:00.54
+M 694,266 @ 03:00.55
+M 684,272 @ 03:00.57
+M 670,280 @ 03:00.59
+M 663,283 @ 03:00.61
+M 657,285 @ 03:00.62
+M 650,288 @ 03:00.64
+M 641,292 @ 03:00.65
+M 632,296 @ 03:00.67
+M 628,298 @ 03:00.69
+M 622,301 @ 03:00.70
+M 618,303 @ 03:00.72
+M 615,305 @ 03:00.74
+M 613,306 @ 03:00.75
+M 611,308 @ 03:00.77
+M 610,308 @ 03:00.79
+M 606,310 @ 03:00.80
+M 604,311 @ 03:00.82
+M 603,312 @ 03:00.84
+M 600,314 @ 03:00.86
+M 599,315 @ 03:00.87
+M 597,315 @ 03:00.89
+M 594,317 @ 03:00.90
+M 591,319 @ 03:00.92
+M 588,322 @ 03:00.94
+M 586,324 @ 03:00.95
+M 585,324 @ 03:00.97
+M 584,324 @ 03:01.05
+M 583,327 @ 03:01.07
+M 582,330 @ 03:01.10
+M 581,331 @ 03:01.12
+M 580,333 @ 03:01.17
+M 580,334 @ 03:01.19
+M 578,336 @ 03:01.20
+M 577,338 @ 03:01.27
+M 575,340 @ 03:01.30
+M 574,341 @ 03:01.34
+M 573,343 @ 03:01.40
+M 571,345 @ 03:01.45
+M 571,346 @ 03:01.47
+M 569,346 @ 03:01.49
+M 569,347 @ 03:01.52
+M 568,349 @ 03:01.57
+M 566,350 @ 03:01.60
+M 564,352 @ 03:01.62
+M 560,354 @ 03:01.64
+M 558,355 @ 03:01.65
+M 554,358 @ 03:01.69
+M 553,358 @ 03:01.70
+M 552,359 @ 03:01.72
+M 551,359 @ 03:01.74
+K [E] - 03:01.84
+M 550,359 @ 03:02.17
+M 550,360 @ 03:02.94
+K [1] - 03:03.49
+M 549,361 @ 03:03.92
+M 549,362 @ 03:03.97
+M 550,363 @ 03:04.36
+M 551,364 @ 03:04.37
+M 551,365 @ 03:04.39
+M 552,365 @ 03:04.42
+M 553,365 @ 03:04.47
+M 554,366 @ 03:04.49
+M 555,366 @ 03:04.51
+M 556,366 @ 03:04.52
+M 557,366 @ 03:05.05
+M 556,366 @ 03:05.21
+M 555,366 @ 03:05.37
+M 554,365 @ 03:05.39
+M 553,365 @ 03:05.49
+C 553,307 - 03:05.92
+K [E] - 03:06.77
+K [E] - 03:07.94
+K [E] - 03:09.15
+K [E] - 03:10.52
+K [E] - 03:11.59
+K [E] - 03:12.77
+K [E] - 03:14.10
+K [E] - 03:15.50
+K [E] - 03:17.10
+K [E] - 03:18.50
+K [E] - 03:20.39
+K [E] - 03:21.95
+K [E] - 03:23.45
+K [E] - 03:25.14
+K [E] - 03:26.87
+K [E] - 03:28.57
+K [E] - 03:30.57
+K [E] - 03:32.35
+K [E] - 03:34.10
+K [E] - 03:36.20
+K [E] - 03:38.01
+K [E] - 03:39.78
+K [E] - 03:41.24
+K [3] - 03:42.55
+M 553,364 @ 03:42.57
+M 553,365 @ 03:42.73
+M 553,366 @ 03:43.13
+M 553,367 @ 03:43.22
+M 553,368 @ 03:43.30
+M 553,369 @ 03:43.32
+M 553,370 @ 03:43.34
+M 554,371 @ 03:43.37
+M 555,374 @ 03:43.44
+M 555,375 @ 03:43.47
+M 556,377 @ 03:43.55
+M 556,378 @ 03:43.59
+M 556,380 @ 03:43.63
+M 556,381 @ 03:43.65
+M 557,383 @ 03:43.69
+M 557,384 @ 03:43.71
+M 557,385 @ 03:43.73
+M 557,386 @ 03:43.75
+M 557,387 @ 03:43.78
+M 557,388 @ 03:43.84
+M 557,389 @ 03:43.99
+M 558,390 @ 03:44.03
+M 558,391 @ 03:44.12
+M 558,392 @ 03:44.16
+M 559,394 @ 03:44.22
+M 559,395 @ 03:44.30
+M 559,396 @ 03:44.52
+M 560,398 @ 03:44.90
+C 560,340 - 03:45.53
+K [E] - 03:46.30
+K [E] - 03:47.32
+K [E] - 03:48.52
+K [E] - 03:49.67
+K [E] - 03:50.86
+M 560,396 @ 03:51.37
+M 559,394 @ 03:51.41
+M 559,392 @ 03:51.46
+M 559,390 @ 03:51.47
+M 559,389 @ 03:51.54
+M 558,387 @ 03:51.59
+M 558,386 @ 03:51.62
+M 557,384 @ 03:51.64
+M 557,383 @ 03:51.67
+M 557,381 @ 03:51.69
+M 556,380 @ 03:51.70
+M 556,379 @ 03:51.72
+M 556,378 @ 03:51.74
+M 556,376 @ 03:51.75
+M 556,373 @ 03:51.77
+M 556,371 @ 03:51.79
+M 556,368 @ 03:51.82
+M 556,367 @ 03:51.85
+M 556,365 @ 03:51.87
+M 556,364 @ 03:51.89
+M 556,362 @ 03:51.91
+M 556,361 @ 03:51.92
+M 556,360 @ 03:51.96
+M 556,358 @ 03:51.97
+M 556,357 @ 03:51.99
+K [E] - 03:52.04
+M 556,355 @ 03:52.07
+M 556,354 @ 03:52.15
+M 556,352 @ 03:52.37
+M 556,351 @ 03:52.49
+K [1] - 03:52.86
+M 556,350 @ 03:52.99
+M 555,350 @ 03:53.12
+M 554,350 @ 03:53.22
+M 553,350 @ 03:53.27
+M 553,351 @ 03:53.34
+M 552,352 @ 03:53.57
+M 551,353 @ 03:53.82
+M 549,353 @ 03:54.00
+M 548,353 @ 03:54.12
+M 547,353 @ 03:54.27
+M 545,353 @ 03:54.75
+M 544,353 @ 03:55.02
+M 543,353 @ 03:55.12
+M 542,353 @ 03:55.27
+C 542,295 - 03:55.92
+K [E] - 03:57.08
+K [E] - 03:58.18
+K [E] - 03:59.40
+K [E] - 04:00.82
+K [E] - 04:02.11
+K [E] - 04:03.70
+K [E] - 04:05.15
+K [E] - 04:06.58
+K [E] - 04:08.18
+K [E] - 04:09.85
+K [E] - 04:11.28
+K [E] - 04:12.95
+K [E] - 04:14.73
+K [E] - 04:16.22
+K [E] - 04:17.80
+K [E] - 04:19.17
+K [E] - 04:20.70
+M 541,353 @ 04:21.10
+K [E] - 04:21.98
+K [E] - 04:23.52
+K [E] - 04:24.78
+K [E] - 04:26.33
+K [E] - 04:27.75
+K [E] - 04:29.33
+K [E] - 04:31.12
+K [E] - 04:32.58
+K [E] - 04:33.98
+K [1] - 04:35.20
+M 540,353 @ 04:35.82
+M 540,352 @ 04:35.87
+M 540,351 @ 04:35.96
+M 540,350 @ 04:36.18
+M 540,349 @ 04:36.23
+M 540,348 @ 04:36.32
+M 540,347 @ 04:36.33
+M 540,346 @ 04:36.35
+M 540,345 @ 04:36.38
+M 540,344 @ 04:36.97
+M 541,344 @ 04:37.05
+M 542,345 @ 04:37.12
+M 543,346 @ 04:37.23
+M 544,348 @ 04:37.28
+M 545,348 @ 04:37.47
+M 545,350 @ 04:37.63
+M 545,351 @ 04:37.68
+M 547,353 @ 04:37.70
+C 547,295 - 04:39.12
+K [E] - 04:40.63
+K [E] - 04:41.88
+K [E] - 04:43.24
+K [E] - 04:44.65
+K [E] - 04:46.12
+K [E] - 04:47.92
+K [E] - 04:49.60
+K [E] - 04:51.36
+K [E] - 04:53.07
+K [E] - 04:54.60
+K [E] - 04:56.08
+K [E] - 04:57.68
+K [E] - 04:59.40
+K [E] - 05:00.85
+K [E] - 05:02.36
+K [E] - 05:04.10
+K [E] - 05:05.80
+K [E] - 05:07.65
+K [E] - 05:09.98
+K [E] - 05:11.86
+K [E] - 05:13.90
+K [E] - 05:15.95
+K [E] - 05:18.20
+K [1] - 05:19.33
+M 547,354 @ 05:21.15
+M 547,355 @ 05:21.52
+M 547,356 @ 05:21.56
+M 547,357 @ 05:21.60
+M 547,358 @ 05:23.33
+M 548,358 @ 05:23.40
+M 548,359 @ 05:23.45
+M 548,360 @ 05:23.50
+M 548,359 @ 05:23.93
+M 548,358 @ 05:23.95
+M 548,357 @ 05:23.97
+M 548,356 @ 05:23.98
+M 548,355 @ 05:24.00
+M 548,354 @ 05:24.02
+M 548,352 @ 05:24.05
+C 548,294 - 05:24.38
+K [E] - 05:26.00
+M 546,352 @ 05:26.15
+K [E] - 05:27.03
+K [E] - 05:28.23
+K [E] - 05:29.55
+K [E] - 05:30.76
+K [E] - 05:32.11
+K [E] - 05:33.65
+K [E] - 05:35.03
+K [E] - 05:36.66
+K [E] - 05:38.16
+K [E] - 05:40.28
+K [E] - 05:41.76
+K [E] - 05:43.20
+K [E] - 05:44.63
+K [E] - 05:46.31
+K [E] - 05:47.79
+K [E] - 05:49.30
+K [E] - 05:50.64
+K [E] - 05:52.11
+K [E] - 05:53.73
+K [E] - 05:55.33
+K [E] - 05:56.68
+K [E] - 05:58.16
+K [E] - 05:59.60
+K [E] - 06:01.41
+K [E] - 06:03.11
+K [E] - 06:04.78
+K [E] - 06:06.38
+K [E] - 06:08.08
+K [E] - 06:09.69
+K [E] - 06:11.71
+K [E] - 06:13.44
+K [E] - 06:15.28
+K [E] - 06:17.11
+K [E] - 06:18.84
+K [E] - 06:20.98
+K [E] - 06:22.69
+K [E] - 06:24.91
+K [E] - 06:27.14
+K [E] - 06:28.98
+K [E] - 06:31.14
+K [E] - 06:33.24
+K [E] - 06:35.73
+K [E] - 06:37.90
+K [E] - 06:39.96
+K [E] - 06:41.41
+K [2] - 06:42.45
+M 545,353 @ 06:43.29
+M 545,354 @ 06:43.36
+M 544,354 @ 06:43.49
+M 543,356 @ 06:43.53
+M 542,357 @ 06:43.56
+M 541,358 @ 06:43.71
+M 538,359 @ 06:43.73
+M 537,360 @ 06:43.75
+M 536,360 @ 06:43.93
+M 535,361 @ 06:44.74
+C 535,303 - 06:45.78
+K [E] - 06:47.28
+K [E] - 06:48.64
+K [E] - 06:49.89
+K [E] - 06:51.43
+K [E] - 06:53.08
+K [E] - 06:55.23
+K [E] - 06:57.38
+K [E] - 06:59.44
+K [E] - 07:02.17
+K [E] - 07:03.91
+K [E] - 07:05.93
+K [E] - 07:07.66
+K [E] - 07:09.61
+K [E] - 07:11.54
+K [E] - 07:14.21
+K [E] - 07:15.98
+K [E] - 07:17.84
+K [E] - 07:19.58
+K [E] - 07:21.26
+K [E] - 07:22.76
+K [E] - 07:24.84
+K [E] - 07:26.98
+K [E] - 07:29.23
+K [E] - 07:30.91
+M 535,360 @ 07:31.54
+M 535,359 @ 07:31.58
+M 535,358 @ 07:31.60
+M 535,357 @ 07:31.63
+M 535,355 @ 07:31.65
+M 535,354 @ 07:31.69
+M 534,352 @ 07:31.72
+M 534,349 @ 07:31.73
+M 532,347 @ 07:31.77
+M 532,346 @ 07:31.78
+M 531,343 @ 07:31.81
+M 530,340 @ 07:31.83
+M 528,335 @ 07:31.84
+M 527,331 @ 07:31.86
+M 525,329 @ 07:31.88
+M 524,325 @ 07:31.89
+M 523,322 @ 07:31.91
+M 521,320 @ 07:31.93
+M 521,318 @ 07:31.94
+M 519,315 @ 07:31.96
+M 518,314 @ 07:31.98
+M 518,312 @ 07:31.99
+M 518,311 @ 07:32.01
+M 518,309 @ 07:32.03
+M 516,307 @ 07:32.04
+M 515,305 @ 07:32.08
+M 515,304 @ 07:32.10
+M 514,303 @ 07:32.11
+M 514,302 @ 07:32.13
+M 513,300 @ 07:32.14
+M 512,299 @ 07:32.16
+M 512,296 @ 07:32.18
+M 511,294 @ 07:32.19
+M 510,293 @ 07:32.21
+M 509,292 @ 07:32.23
+M 508,291 @ 07:32.26
+M 507,289 @ 07:32.28
+M 505,287 @ 07:32.29
+M 505,285 @ 07:32.31
+M 503,284 @ 07:32.33
+M 502,283 @ 07:32.34
+M 500,282 @ 07:32.54
+M 498,282 @ 07:32.63
+M 497,282 @ 07:32.64
+M 497,281 @ 07:32.66
+M 496,281 @ 07:32.69
+M 494,280 @ 07:32.71
+M 493,280 @ 07:32.73
+M 492,280 @ 07:32.76
+M 490,278 @ 07:32.78
+M 490,279 @ 07:34.18
+M 491,279 @ 07:34.19
+M 493,281 @ 07:34.21
+M 494,281 @ 07:34.28
+M 494,282 @ 07:34.29
+M 498,284 @ 07:34.31
+M 499,284 @ 07:34.38
+M 500,285 @ 07:34.43
+M 502,285 @ 07:34.44
+M 506,286 @ 07:34.49
+M 507,287 @ 07:34.51
+M 508,287 @ 07:34.53
+M 510,288 @ 07:34.56
+M 511,288 @ 07:34.58
+M 512,288 @ 07:34.61
+M 514,288 @ 07:34.63
+M 514,289 @ 07:34.64
+M 515,289 @ 07:34.71
+M 517,290 @ 07:34.74
+M 518,291 @ 07:34.78
+M 520,291 @ 07:34.79
+M 521,291 @ 07:34.81
+M 523,292 @ 07:34.83
+M 524,292 @ 07:34.84
+M 526,292 @ 07:34.93
+K [3] - 07:35.05
+M 526,293 @ 07:35.53
+M 527,293 @ 07:35.54
+M 528,293 @ 07:35.56
+M 529,293 @ 07:35.59
+M 530,293 @ 07:35.66
+M 531,294 @ 07:35.70
+M 533,294 @ 07:35.74
+M 533,295 @ 07:35.79
+M 534,295 @ 07:35.81
+M 535,295 @ 07:35.84
+M 536,296 @ 07:35.93
+M 538,296 @ 07:35.94
+M 538,297 @ 07:35.96
+M 539,297 @ 07:35.98
+M 539,298 @ 07:35.99
+M 540,298 @ 07:36.18
+M 541,298 @ 07:36.38
+M 542,298 @ 07:37.01
+M 543,298 @ 07:37.04
+M 544,298 @ 07:37.11
+M 545,298 @ 07:37.18
+M 546,299 @ 07:37.19
+M 547,299 @ 07:37.29
+M 548,299 @ 07:37.31
+M 549,299 @ 07:37.49
+M 550,300 @ 07:37.73
+M 551,302 @ 07:38.09
+C 551,244 - 07:38.93
+K [E] - 07:39.71
+K [E] - 07:40.63
+K [E] - 07:41.59
+K [E] - 07:42.69
+K [E] - 07:43.99
+K [E] - 07:46.76
+K [E] - 07:49.63
+K [E] - 07:52.01
+K [E] - 07:53.86
+K [E] - 07:56.64
+K [E] - 08:01.16
+K [E] - 08:04.29
+K [E] - 08:06.87
+Wave 51 started - 08:08.56
+K [E] - 08:09.64
+K [E] - 08:13.47
+K [E] - 08:15.64
+K [E] - 08:17.68
+K [E] - 08:19.29
+K [E] - 08:21.06
+K [E] - 08:22.57
+K [E] - 08:24.74
+K [E] - 08:26.92
+K [E] - 08:29.47
+K [E] - 08:31.59
+K [E] - 08:33.46
+K [E] - 08:35.89
+K [E] - 08:38.12
+K [E] - 08:40.66
+K [E] - 08:45.06
+K [E] - 08:47.89
+M 552,302 @ 08:49.34
+M 553,302 @ 08:49.37
+M 554,301 @ 08:49.39
+M 556,301 @ 08:49.41
+M 557,300 @ 08:49.42
+M 559,300 @ 08:49.44
+M 560,299 @ 08:49.46
+M 561,299 @ 08:49.47
+M 566,298 @ 08:49.49
+M 569,298 @ 08:49.51
+M 572,297 @ 08:49.54
+M 574,296 @ 08:49.56
+M 575,296 @ 08:49.57
+M 576,295 @ 08:49.59
+M 581,295 @ 08:49.61
+M 586,294 @ 08:49.62
+M 590,294 @ 08:49.64
+M 591,294 @ 08:49.66
+M 592,294 @ 08:49.67
+M 594,294 @ 08:49.69
+M 599,294 @ 08:49.71
+M 601,294 @ 08:49.72
+M 606,294 @ 08:49.74
+M 612,294 @ 08:49.76
+M 617,294 @ 08:49.77
+M 621,294 @ 08:49.79
+M 624,294 @ 08:49.81
+M 631,295 @ 08:49.82
+M 636,297 @ 08:49.84
+M 647,301 @ 08:49.86
+M 655,305 @ 08:49.87
+M 674,312 @ 08:49.89
+M 690,319 @ 08:49.91
+M 705,327 @ 08:49.93
+M 718,333 @ 08:49.94
+M 724,337 @ 08:49.96
+M 735,344 @ 08:49.98
+M 741,348 @ 08:49.99
+M 750,355 @ 08:50.01
+M 759,363 @ 08:50.03
+M 765,368 @ 08:50.04
+M 771,376 @ 08:50.06
+M 775,383 @ 08:50.07
+M 781,390 @ 08:50.09
+M 791,402 @ 08:50.11
+M 796,407 @ 08:50.13
+M 801,411 @ 08:50.14
+M 803,414 @ 08:50.16
+M 808,420 @ 08:50.18
+M 813,428 @ 08:50.19
+M 817,435 @ 08:50.21
+M 822,445 @ 08:50.23
+M 824,449 @ 08:50.24
+M 825,453 @ 08:50.26
+M 827,456 @ 08:50.27
+M 829,462 @ 08:50.29
+M 832,470 @ 08:50.31
+M 833,480 @ 08:50.32
+M 837,489 @ 08:50.34
+M 842,504 @ 08:50.36
+M 845,513 @ 08:50.37
+M 849,523 @ 08:50.39
+M 853,532 @ 08:50.41
+M 857,542 @ 08:50.42
+M 861,550 @ 08:50.44
+M 865,558 @ 08:50.46
+M 869,562 @ 08:50.47
+M 870,565 @ 08:50.49
+M 871,565 @ 08:50.51
+M 872,567 @ 08:50.52
+M 876,574 @ 08:50.54
+M 881,584 @ 08:50.56
+M 890,597 @ 08:50.57
+M 894,603 @ 08:50.59
+M 902,612 @ 08:50.61
+M 911,623 @ 08:50.62
+M 919,628 @ 08:50.64
+M 928,634 @ 08:50.66
+M 933,637 @ 08:50.67
+M 937,638 @ 08:50.69
+M 939,638 @ 08:50.74
+M 940,639 @ 08:50.75
+M 944,639 @ 08:50.77
+M 950,639 @ 08:50.79
+M 954,639 @ 08:50.81
+M 958,638 @ 08:50.82
+M 963,638 @ 08:50.84
+M 968,635 @ 08:50.86
+M 971,635 @ 08:50.87
+M 975,634 @ 08:50.89
+M 976,633 @ 08:50.91
+M 979,632 @ 08:50.92
+M 982,632 @ 08:50.94
+M 985,631 @ 08:50.96
+M 986,630 @ 08:50.99
+M 988,630 @ 08:51.02
+M 988,629 @ 08:51.04
+M 990,629 @ 08:51.06
+M 991,628 @ 08:51.07
+M 992,627 @ 08:51.09
+M 993,626 @ 08:51.14
+M 994,625 @ 08:51.17
+M 995,623 @ 08:51.21
+M 995,622 @ 08:51.22
+M 996,620 @ 08:51.24
+M 996,619 @ 08:51.29
+M 996,618 @ 08:51.32
+M 996,617 @ 08:51.36
+M 997,614 @ 08:51.37
+M 997,612 @ 08:51.39
+M 998,609 @ 08:51.41
+M 998,607 @ 08:51.42
+M 999,606 @ 08:51.47
+M 1000,604 @ 08:51.49
+M 1000,603 @ 08:51.52
+M 1001,601 @ 08:51.54
+M 1001,599 @ 08:51.56
+M 1002,598 @ 08:51.57
+C 1002,540 - 08:51.79
+
+]==]
+
+local function parseInputLog(logStr)
+    local out = {}
+    if not logStr or logStr == "" then return out end
+    for line in logStr:gmatch("[^\r\n]+") do
+        local clean = line:gsub("^%s+", ""):gsub("%s+$", "")
+        if clean ~= "" and not clean:match("^[Ww][Aa][Vv][Ee]") then
+            local m, s, c = clean:match("(%d+):(%d+)%.(%d+)%s*$")
+            if m then
+                local t = tonumber(m) * 60 + tonumber(s) + tonumber(c) / 100
+                local entry = nil
+                -- Updated to check for "XY" OR lines starting with "C "
+                if clean:find("XY", 1, true) or clean:match("^C%s") then
+                    local x, y = clean:match("(%d+),(%d+)")
+                    if x and y then entry = {time = t, type = "click", x = tonumber(x), y = tonumber(y)} end
+                -- Updated to check for "@" OR lines starting with "M "
+                elseif clean:find("@", 1, true) or clean:match("^M%s") then
+                    local x, y = clean:match("(%d+),(%d+)")
+                    if x and y then entry = {time = t, type = "move", x = tonumber(x), y = tonumber(y)} end
+                else
+                    local k = clean:match("%[([%w])%]")
+                    if k then entry = {time = t, type = "key", key = k} end
+                end
+                if entry then table.insert(out, entry) end
+            end
+        end
+    end
+    return out
+end
+
+local numKeyMap = { ["0"] = Enum.KeyCode.Zero, ["1"] = Enum.KeyCode.One, ["2"] = Enum.KeyCode.Two, ["3"] = Enum.KeyCode.Three, ["4"] = Enum.KeyCode.Four, ["5"] = Enum.KeyCode.Five, ["6"] = Enum.KeyCode.Six, ["7"] = Enum.KeyCode.Seven, ["8"] = Enum.KeyCode.Eight, ["9"] = Enum.KeyCode.Nine }
+local function keyToEnum(k)
+    if not k then return nil end
+    if numKeyMap[k] then return numKeyMap[k] end
+    local ok, kc = pcall(function() return Enum.KeyCode[k:upper()] end)
+    if ok then return kc end
+    return nil
+end
+
+-- FIX: parse the log so parsedInputs is actually populated
+local parsedInputs   = parseInputLog(INPUT_LOG)
+local replayStarted  = false
+local started        = false
+
+local function runReplay()
+    if #parsedInputs == 0 then return end
+    task.spawn(function()
+        -- Subtracting the first input's time ensures the replay starts instantly at Wave 2, with no delay
+        local startClock = os.clock() - parsedInputs[1].time
+        for i, entry in ipairs(parsedInputs) do
+            if _G.RA1_MacroDead then return end
+            local remaining = entry.time - (os.clock() - startClock)
+            if remaining > 0 then
+                while remaining > 0.05 do
+                    if _G.RA1_MacroDead then return end
+                    task.wait(math.min(remaining, 0.5))
+                    remaining = entry.time - (os.clock() - startClock)
+                end
+                if remaining > 0 then task.wait(remaining) end
+            end
+            if _G.RA1_MacroDead then return end
+            pcall(function()
+                if entry.type == "move" then VirtualInputManager:SendMouseMoveEvent(entry.x, entry.y, game)
+                elseif entry.type == "click" then
+                    VirtualInputManager:SendMouseButtonEvent(entry.x, entry.y, 0, true, game, 1)
+                    task.delay(0.02, function() pcall(function() VirtualInputManager:SendMouseButtonEvent(entry.x, entry.y, 0, false, game, 1) end) end)
+                elseif entry.type == "key" then
+                    local kc = keyToEnum(entry.key)
+                    if kc then
+                        VirtualInputManager:SendKeyEvent(true, kc, false, game)
+                        task.delay(0.02, function() pcall(function() VirtualInputManager:SendKeyEvent(false, kc, false, game) end) end)
+                    end
+                end
+            end)
+        end
+    end)
+end
+
+task.spawn(function()
+    while not started do task.wait(0.1) end
+    while not replayStarted do
+        if _G.RA1_MacroDead then return end
+        if readWave() == 2 then replayStarted = true; task.spawn(runReplay); return end -- Starts on Wave 2
+        task.wait(0.2)
+    end
+end)
+
+local dnfGui = Instance.new("ScreenGui"); dnfGui.Name = "1RA_DoNotTouch"; dnfGui.ResetOnSpawn = false; dnfGui.IgnoreGuiInset = true; dnfGui.DisplayOrder = 999; dnfGui.Enabled = false; dnfGui.Parent = GUIPARENT
+
+local dnfFrame = Instance.new("Frame")
+dnfFrame.Size = UDim2.new(0, 520, 0, 140)
+dnfFrame.Position = UDim2.new(0.5, -260, 0.5, -70)
+dnfFrame.BackgroundColor3 = THEME.bgDark
+dnfFrame.BackgroundTransparency = 1
+dnfFrame.BorderSizePixel = 0
+dnfFrame.Parent = dnfGui
+
+local dnfMain = Instance.new("TextLabel"); dnfMain.Size = UDim2.new(1, 0, 0.65, 0); dnfMain.BackgroundTransparency = 1; dnfMain.Text = "Do Not Touch"; dnfMain.TextColor3 = THEME.white; dnfMain.TextTransparency = 1; dnfMain.Font = Enum.Font.Antique; dnfMain.TextSize = 44; dnfMain.TextStrokeTransparency = 1; dnfMain.Parent = dnfFrame
+
+local dnfWatermark = Instance.new("TextLabel"); dnfWatermark.Size = UDim2.new(1, 0, 0.35, 0); dnfWatermark.Position = UDim2.new(0, 0, 0.65, 0); dnfWatermark.BackgroundTransparency = 1; dnfWatermark.Text = "1RA"; dnfWatermark.TextColor3 = THEME.accent; dnfWatermark.TextTransparency = 1; dnfWatermark.Font = Enum.Font.GothamMedium; dnfWatermark.TextSize = 20; dnfWatermark.TextStrokeTransparency = 1; dnfWatermark.Parent = dnfFrame
+
+local function showDoNotTouch()
+    dnfGui.Enabled = true
+    TweenService:Create(dnfFrame, TweenInfo.new(0.3, Enum.EasingStyle.Linear), {BackgroundTransparency = 0.2}):Play()
+    TweenService:Create(dnfMain, TweenInfo.new(0.3, Enum.EasingStyle.Linear), {TextTransparency = 0}):Play()
+    TweenService:Create(dnfWatermark, TweenInfo.new(0.3, Enum.EasingStyle.Linear), {TextTransparency = 0}):Play()
+end
+
+local function hideDoNotTouch()
+    TweenService:Create(dnfFrame, TweenInfo.new(1.5, Enum.EasingStyle.Linear), {BackgroundTransparency = 1}):Play()
+    TweenService:Create(dnfMain, TweenInfo.new(1.5, Enum.EasingStyle.Linear), {TextTransparency = 1}):Play()
+    TweenService:Create(dnfWatermark, TweenInfo.new(1.5, Enum.EasingStyle.Linear), {TextTransparency = 1}):Play()
+    task.delay(1.6, function() dnfGui.Enabled = false end)
+end
+
+task.spawn(function()
+    task.wait(0.5)
+    TweenService:Create(startBtn, TweenInfo.new(3, Enum.EasingStyle.Linear), {BackgroundColor3 = THEME.offGrey}):Play()
+
+    -- 5 second countdown
+    for i = 5, 0, -1 do
+        if _G.RA1_MacroDead then return end
+        startBtn.Text = "Start in " .. i .. "s"
+        if i == 3 then showDoNotTouch() end
+        if i == 1 then hideDoNotTouch() end
+        if i > 0 then task.wait(1) end
+    end
+    if _G.RA1_MacroDead then return end
+
+    local character = player.Character
+    if character then
+        -- Changed teleport to (79, 19, -63)
+        local targetPosition = Vector3.new(79, 19, -63)
+        pcall(function() character:PivotTo(CFrame.new(targetPosition)) end)
+        
+        -- Changed wait to 1 second
+        task.wait(1) 
+        
+        local root = character:FindFirstChild("HumanoidRootPart"); local hum = character:FindFirstChildOfClass("Humanoid")
+        if root then root.Anchored = true end
+        if hum then 
+            -- Save original speed and jump before freezing
+            savedWalkSpeed = hum.WalkSpeed
+            savedJumpPower = hum.JumpPower
+            
+            hum.WalkSpeed = 0
+            hum.JumpPower = 0
+            hum.JumpHeight = 0 
+        end
+
+        local rotation = CFrame.fromEulerAnglesYXZ(math.rad(-90), math.rad(270), 0)
+        -- Changed camera distance to 75.0
+        local camCFrame = CFrame.new(targetPosition - rotation.LookVector * 75.0) * rotation
+        camera.CFrame = camCFrame
+        startCameraLock(camCFrame)
+        cameraLocked = true
+    end
+
+    startBtn.Text = "Action"
+    startBtn.BackgroundColor3 = THEME.accent
+
+    -- Only 1 hardcoded click now at (973, 690)
+    pcall(function()
+        VirtualInputManager:SendMouseButtonEvent(973, 690, 0, true, game, 1)
+        task.wait(0.05); VirtualInputManager:SendMouseButtonEvent(973, 690, 0, false, game, 1)
+    end)
+
+    startBtn.Text = "Enabled"
+    startBtn.Active = false
+    started = true
+end)
+
+local stopMacroState = 0
+local confirmTimer = nil
+
+unlockBtn.MouseButton1Click:Connect(function()
+    if _G.RA1_MacroDead then return end
+    
+    if stopMacroState == 0 then
+        stopMacroState = 1
+        unlockBtn.Text = "Confirm?"
+        if confirmTimer then task.cancel(confirmTimer) end
+        confirmTimer = task.delay(10, function()
+            if stopMacroState == 1 then
+                stopMacroState = 0
+                unlockBtn.Text = "Stop"
+            end
+        end)
+    elseif stopMacroState == 1 then
+        stopMacroState = 2
+        _G.RA1_MacroDead = true
+        if confirmTimer then task.cancel(confirmTimer) end
+        
+        -- Turn Main UI into solid black square with Red "Disabled" text
+        for _, v in pairs(frame:GetChildren()) do
+            if v:IsA("GuiObject") then
+                v.Visible = false
+            end
+        end
+        
+        frame.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+        local disabledLabel = Instance.new("TextLabel")
+        disabledLabel.Size = UDim2.new(1, 0, 1, 0)
+        disabledLabel.BackgroundTransparency = 1
+        disabledLabel.Text = "Disabled"
+        disabledLabel.TextColor3 = THEME.accent
+        disabledLabel.Font = Enum.Font.GothamBold
+        disabledLabel.TextSize = 24
+        disabledLabel.TextStrokeTransparency = 1
+        disabledLabel.Parent = frame
+        
+        stopCameraLock()
+        local character = player.Character
+        if character then
+            local root = character:FindFirstChild("HumanoidRootPart")
+            local hum = character:FindFirstChildOfClass("Humanoid")
+            if root then root.Anchored = false end
+            if hum then 
+                -- Restore exact saved speed and jump
+                hum.WalkSpeed = savedWalkSpeed
+                hum.JumpPower = savedJumpPower
+            end
+        end
+    end
+end)
+
+player.CharacterAdded:Connect(function() if not _G.RA1_MacroDead then stopCameraLock() end end)
+
+local oldGui = CoreGui:FindFirstChild("1RA_AutoPlayAgain")
+if oldGui then oldGui:Destroy() end
+if _G.RA1_AutoPlayAgain then _G.RA1_AutoPlayAgain = false end
+_G.RA1_AutoPlayAgain = true
+
+local GuiService = game:GetService("GuiService")
+local enabled = true
+local lastClickAt = 0
+local lastClickedButton = nil
+
+local function norm(t)
+    if type(t) ~= "string" then return "" end
+    return (t:lower():gsub("%s+", " "):match("^%s*(.-)%s*$")) or ""
+end
+
+local function findPlayAgainButton()
+    local pg = player:FindFirstChild("PlayerGui")
+    if not pg then return nil end
+    local finalUI = pg:FindFirstChild("GameUI") and pg.GameUI:FindFirstChild("FinalUI")
+    if not finalUI or not finalUI.Visible then return nil end
+    for _, obj in ipairs(finalUI:GetDescendants()) do
+        if obj:IsA("TextButton") then
+            local txt = norm(obj.Text)
+            for _, d in ipairs(obj:GetDescendants()) do
+                if d:IsA("TextLabel") then txt = txt .. " " .. norm(d.Text) end
+            end
+            if txt:find("play again") then return obj end
+        end
+    end
+    return nil
+end
+
+local gui2 = Instance.new("ScreenGui"); gui2.Name = "1RA_AutoPlayAgain"; gui2.ResetOnSpawn = false; gui2.IgnoreGuiInset = true; gui2.Parent = CoreGui
+local btnUI = Instance.new("TextButton"); btnUI.AnchorPoint = Vector2.new(0.5, 0); btnUI.Position = UDim2.new(0.5, 0, 0, 4); btnUI.Size = UDim2.new(0, 20, 0, 12); btnUI.BackgroundColor3 = THEME.accent; btnUI.TextColor3 = Color3.new(1, 1, 1); btnUI.Font = Enum.Font.GothamBold; btnUI.TextSize = 8; btnUI.Text = "1RA"; btnUI.BorderSizePixel = 0; btnUI.AutoButtonColor = false; btnUI.Parent = gui2
+
+local function refreshUI()
+    btnUI.Text = "..."
+    btnUI.BackgroundColor3 = enabled and THEME.accent or THEME.offGrey
+end
+btnUI.MouseButton1Click:Connect(function() enabled = not enabled; refreshUI() end)
+refreshUI()
+
+task.spawn(function()
+    while true do
+        task.wait(0.15)
+        if _G.RA1_MacroDead then break end
+        if enabled and (os.clock() - lastClickAt >= 2.0) then
+            local btn = findPlayAgainButton()
+            if btn and btn ~= lastClickedButton then
+                btnUI.Text = "..."; btnUI.BackgroundColor3 = Color3.fromRGB(255, 165, 0)
+                queueAutoRejoin()
+                
+                local center = btn.AbsolutePosition + (btn.AbsoluteSize / 2)
+                local clickX, clickY = center.X, center.Y + GuiService:GetGuiInset().Y
+                pcall(function()
+                    VirtualInputManager:SendMouseButtonEvent(clickX, clickY, 0, true, game, 1)
+                    task.wait(0.05)
+                    VirtualInputManager:SendMouseButtonEvent(clickX, clickY, 0, false, game, 1)
+                end)
+                
+                lastClickAt = os.clock(); lastClickedButton = btn
+                task.delay(3, function() if lastClickedButton == btn then lastClickedButton = nil end; refreshUI() end)
+            end
+        end
+    end
+end)
